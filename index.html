@@ -3,9 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <title>湘大厨白玉丝瓜送货单AI填表工具</title>
-<!-- 表格库 -->
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<!-- 解压ZIP库 -->
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;font-family:微软雅黑}
@@ -21,9 +19,11 @@ button:disabled{background:#88aadd;cursor:not-allowed}
 <h1>白玉丝瓜送货单AI识别填表（Git Pages在线版）</h1>
 
 <div class="block">
-    <h3>1、初始化AI识别权限</h3>
-    <button id="getTokenBtn">一键获取识别令牌</button>
-    <input id="token" readonly placeholder="自动生成无需手动填写">
+    <h3>1、手动填写百度AI密钥，生成识别令牌</h3>
+    <input id="apiKey" placeholder="输入API Key">
+    <input id="secretKey" placeholder="输入Secret Key">
+    <button id="getTokenBtn">生成识别令牌</button>
+    <input id="token" readonly placeholder="生成后的令牌会自动填入此处">
 </div>
 
 <div class="block">
@@ -55,26 +55,23 @@ button:disabled{background:#88aadd;cursor:not-allowed}
 </div>
 
 <script>
-// 百度密钥内置，页面不展示
-const API_KEY = "hRYqQLPSLOLmbStFEos9c59l";
-const SECRET_KEY = "8PVpYp7B/KveUW7WEjIdrbEInmaB1JUb8";
-
 let templateWorkbook = null;
 let shopRowMap = {};
 let dateColMap = {};
-let allImageFiles = []; // 存放所有待识别图片File对象
+let allImageFiles = [];
 const logBox = document.getElementById("log");
 const downloadBtn = document.getElementById("downloadBtn");
 const tokenInput = document.getElementById("token");
 const zipTip = document.getElementById("zipTip");
+const apiKeyInput = document.getElementById("apiKey");
+const secretKeyInput = document.getElementById("secretKey");
 
-// 打印日志
 function log(text){
     logBox.innerHTML += text + "\n";
     logBox.scrollTop = logBox.scrollHeight;
 }
 
-// 内置标准表格结构（你提供的湘大厨模板）
+// 内置标准表格
 function buildDefaultTemplate(){
     const wb = XLSX.utils.book_new();
     const sheet6Data = [
@@ -109,19 +106,17 @@ document.getElementById("templateFile").onchange = async function(e){
     parseTemplateStruct();
 }
 
-// 统一解析表格门店、日期映射
+// 解析表格门店、日期映射
 function parseTemplateStruct(){
     const sheet = templateWorkbook.Sheets["6月"];
     const range = XLSX.utils.decode_range(sheet["!ref"]);
     shopRowMap = {};
     dateColMap = {};
-    // B列门店 r从1开始（aoa表头行0）
     for(let r=1;r<=range.e.r;r++){
         const cell = sheet[XLSX.utils.encode_cell({r,c:1})];
         if(cell && cell.v) shopRowMap[cell.v.trim()] = r;
     }
     log(`✅ 读取门店总数：${Object.keys(shopRowMap).length}`);
-    // 第一行日期表头
     for(let c=2;c<=range.e.c;c++){
         const cell = sheet[XLSX.utils.encode_cell({r:0,c:c})];
         if(!cell || !cell.v) continue;
@@ -132,14 +127,14 @@ function parseTemplateStruct(){
     log(`✅ 读取6月日期：${Object.keys(dateColMap).length}天`);
 }
 
-// 方式A：直接选择图片，加入识别队列
+// 直接选择图片
 document.getElementById("imgUpload").onchange = function(e){
     const files = Array.from(e.target.files);
     allImageFiles = allImageFiles.concat(files);
     log(`✅ 直接上传新增${files.length}张，当前待识别总数：${allImageFiles.length}`);
 }
 
-// 方式B：上传ZIP，点击解压读取图片
+// 解压ZIP
 document.getElementById("unzipBtn").onclick = async function(){
     const zipFile = document.getElementById("zipUpload").files[0];
     if(!zipFile) return log("❌ 请先选择zip压缩包");
@@ -149,7 +144,6 @@ document.getElementById("unzipBtn").onclick = async function(){
         const zip = new JSZip();
         const zipData = await zip.loadAsync(zipFile);
         const imgList = [];
-        // 遍历压缩包内所有文件
         for(let [path,fileObj] of Object.entries(zipData.files)){
             if(fileObj.dir) continue;
             const ext = path.split(".").pop().toLowerCase();
@@ -168,20 +162,29 @@ document.getElementById("unzipBtn").onclick = async function(){
     }
 }
 
-// 获取百度Token
+// 手动填密钥生成Token
 document.getElementById("getTokenBtn").onclick = async ()=>{
-    const url = `https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=${API_KEY}&client_secret=${SECRET_KEY}`;
-    const res = await fetch(url);
-    const data = await res.json();
-    if(data.access_token){
-        tokenInput.value = data.access_token;
-        log("✅ 令牌获取成功，可以识别单据");
-    }else{
-        log("❌ 获取令牌失败："+JSON.stringify(data));
+    const ak = apiKeyInput.value.trim();
+    const sk = secretKeyInput.value.trim();
+    if(!ak || !sk) return log("❌ 请先填写API Key和Secret Key");
+    log("正在请求识别令牌...");
+    try{
+        const url = `https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=${ak}&client_secret=${sk}`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if(data.access_token){
+            tokenInput.value = data.access_token;
+            log("✅ 令牌获取成功，可以识别单据");
+        }else{
+            log("❌ 密钥错误："+JSON.stringify(data));
+        }
+    }catch(err){
+        log("❌ 网络请求失败，跨域/网络拦截："+err.message);
+        log("💡 建议切换手机流量，或下载html本地打开使用");
     }
 }
 
-// 百度OCR接口
+// OCR识别接口
 async function baiduOCR(base64, token){
     const apiUrl = "https://aip.baidubce.com/rest/2.0/ocr/v1/general_basic";
     const params = new URLSearchParams();
@@ -196,7 +199,7 @@ async function baiduOCR(base64, token){
     return await res.json();
 }
 
-// 解析单据文字：日期/门店/数量
+// 解析单据文字
 function parseOrderText(textAll){
     let dateStr = "";
     let shopName = "";
@@ -210,18 +213,17 @@ function parseOrderText(textAll){
     return {date:dateStr, shop:shopName, count:num}
 }
 
-// 批量识别所有图片
+// 批量识别
 document.getElementById("startBtn").onclick = async function(){
     const token = tokenInput.value.trim();
-    if(!token) return log("❌ 先点一键获取识别令牌");
-    if(!templateWorkbook) return log("❌ 先选择表格模板");
+    if(!token) return log("❌ 先填写密钥并生成识别令牌");
+    if(!templateWorkbook) return log("❌ 请先选择表格模板");
     if(allImageFiles.length === 0) return log("❌ 请上传图片或zip压缩包");
     log(`\n========= 开始批量识别，共${allImageFiles.length}张单据 =========`);
     const sheet = templateWorkbook.Sheets["6月"];
     for(let i=0;i<allImageFiles.length;i++){
         const f = allImageFiles[i];
         log(`\n【${i+1}/${allImageFiles.length}】文件名：${f.name}`);
-        // 文件转base64
         const base64 = await new Promise(res=>{
             const fr = new FileReader();
             fr.readAsDataURL(f);
@@ -233,7 +235,7 @@ document.getElementById("startBtn").onclick = async function(){
             continue;
         }
         let fullText = "";
-        ocrRes.words_result.forEach(w=>fullText+=w.words);
+        ocrRes.words_result.forEach(item=>fullText+=item.words);
         log("识别原文："+fullText);
         const data = parseOrderText(fullText);
         log(`提取｜门店:${data.shop} 日期:${data.date} 数量:${data.count}`);
