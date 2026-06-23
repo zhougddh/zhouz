@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>湘大厨白玉丝瓜送货单AI填表工具</title>
+<!-- 表格库 -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<!-- 解压ZIP库 -->
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:微软雅黑}
+body{max-width:1200px;margin:30px auto;padding:0 20px}
+.block{border:1px solid #ccc;border-radius:8px;padding:18px;margin:16px 0}
+input{width:100%;padding:10px;margin:8px 0;font-size:15px}
+button{padding:12px 24px;background:#0066dd;color:#fff;border:none;border-radius:6px;cursor:pointer;margin:5px;font-size:16px}
+button:disabled{background:#88aadd;cursor:not-allowed}
+#log{height:260px;background:#f8f8f8;padding:12px;white-space:pre-wrap;overflow-y:auto;margin:10px 0}
+</style>
+</head>
+<body>
+<h1>白玉丝瓜送货单AI识别填表（Git Pages在线版）</h1>
+
+<div class="block">
+    <h3>1、初始化AI识别权限</h3>
+    <button id="getTokenBtn">一键获取识别令牌</button>
+    <input id="token" readonly placeholder="自动生成无需手动填写">
+</div>
+
+<div class="block">
+    <h3>2、选择表格模板（二选一）</h3>
+    <button id="useDefaultTemp">使用内置原有标准表格（无需上传Excel）</button>
+    <p style="margin:8px 0">内置6月/7月完整门店、日期表头，和你提供模板一致</p>
+    <h4>上传自己新Excel模板</h4>
+    <input type="file" id="templateFile" accept=".xlsx">
+</div>
+
+<div class="block">
+    <h3>3、上传送货图片（两种方式任选其一）</h3>
+    <h4>方式A：直接多选图片</h4>
+    <input type="file" id="imgUpload" accept="image/*" multiple>
+    <h4>方式B：上传ZIP压缩包（批量图片放压缩包自动解压读取）</h4>
+    <input type="file" id="zipUpload" accept=".zip">
+    <button id="unzipBtn">解析压缩包提取图片</button>
+    <p id="zipTip" style="color:#0066dd;margin:4px 0"></p>
+</div>
+
+<div class="block">
+    <button id="startBtn">批量AI识别所有单据</button>
+    <button id="downloadBtn" disabled>导出填充完成Excel</button>
+</div>
+
+<div class="block">
+    <h3>运行日志</h3>
+    <div id="log"></div>
+</div>
+
+<script>
+// 百度密钥内置，页面不展示
+const API_KEY = "hRYqQLPSLOLmbStFEos9c59l";
+const SECRET_KEY = "8PVpYp7B/KveUW7WEjIdrbEInmaB1JUb8";
+
+let templateWorkbook = null;
+let shopRowMap = {};
+let dateColMap = {};
+let allImageFiles = []; // 存放所有待识别图片File对象
+const logBox = document.getElementById("log");
+const downloadBtn = document.getElementById("downloadBtn");
+const tokenInput = document.getElementById("token");
+const zipTip = document.getElementById("zipTip");
+
+// 打印日志
+function log(text){
+    logBox.innerHTML += text + "\n";
+    logBox.scrollTop = logBox.scrollHeight;
+}
+
+// 内置标准表格结构（你提供的湘大厨模板）
+function buildDefaultTemplate(){
+    const wb = XLSX.utils.book_new();
+    const sheet6Data = [
+        ["序号","门店      日期","6月1日","6月2日","6月3日","6月4日","6月5日","6月6日","6月7日","6月8日","6月9日","6月10日","6月11日","6月12日","6月13日","6月14日","6月15日","6月16日","6月17日","6月18日","6月19日","6月20日","6月21日","6月22日","6月23日","6月24日","6月25日","6月26日","6月27日","6月28日","6月29日","6月30日"],
+        [1,"深业东岭"],[2,"卓悦中心"],[3,"中心书城"],[4,"红山"],[5,"天安云谷"],
+        [6,"东莞松山湖"],[7,"方大城"],[8,"欢乐港湾"],[9,"前海科兴"],[10,"壹方天地"],
+        [11,"大运天地"],[12,"雪花店"],[13,"后海汇"],[14,"绿景虹湾"],[15,"天河城"],
+        [16,"万科"],[17,"万象天地"],[18,"龙岗COCOPARK"],[19,"深业上城"],[20,"中航君尚店"],
+        [21,"欢乐颂"],[22,"万象食家"],[23,"怀德万象汇"],[24,"星河雅宝"],[25,"中洲湾"],[26,"布吉万象汇"]
+    ];
+    const ws6 = XLSX.utils.aoa_to_sheet(sheet6Data);
+    XLSX.utils.book_append_sheet(wb, ws6, "6月");
+    const sheet7Data = JSON.parse(JSON.stringify(sheet6Data));
+    const ws7 = XLSX.utils.aoa_to_sheet(sheet7Data);
+    XLSX.utils.book_append_sheet(wb, ws7, "7月");
+    return wb;
+}
+
+// 加载内置模板
+document.getElementById("useDefaultTemp").onclick = function(){
+    templateWorkbook = buildDefaultTemplate();
+    log("✅ 已加载内置原有标准表格，无需上传Excel");
+    parseTemplateStruct();
+}
+
+// 上传自定义Excel
+document.getElementById("templateFile").onchange = async function(e){
+    const file = e.target.files[0];
+    const buf = await file.arrayBuffer();
+    templateWorkbook = XLSX.read(buf);
+    log("✅ 已加载你上传的自定义Excel");
+    parseTemplateStruct();
+}
+
+// 统一解析表格门店、日期映射
+function parseTemplateStruct(){
+    const sheet = templateWorkbook.Sheets["6月"];
+    const range = XLSX.utils.decode_range(sheet["!ref"]);
+    shopRowMap = {};
+    dateColMap = {};
+    // B列门店 r从1开始（aoa表头行0）
+    for(let r=1;r<=range.e.r;r++){
+        const cell = sheet[XLSX.utils.encode_cell({r,c:1})];
+        if(cell && cell.v) shopRowMap[cell.v.trim()] = r;
+    }
+    log(`✅ 读取门店总数：${Object.keys(shopRowMap).length}`);
+    // 第一行日期表头
+    for(let c=2;c<=range.e.c;c++){
+        const cell = sheet[XLSX.utils.encode_cell({r:0,c:c})];
+        if(!cell || !cell.v) continue;
+        const dayText = cell.v.replace("6月","").replace("日","");
+        const fullDate = `2026-06-${dayText.padStart(2,"0")}`;
+        dateColMap[fullDate] = c;
+    }
+    log(`✅ 读取6月日期：${Object.keys(dateColMap).length}天`);
+}
+
+// 方式A：直接选择图片，加入识别队列
+document.getElementById("imgUpload").onchange = function(e){
+    const files = Array.from(e.target.files);
+    allImageFiles = allImageFiles.concat(files);
+    log(`✅ 直接上传新增${files.length}张，当前待识别总数：${allImageFiles.length}`);
+}
+
+// 方式B：上传ZIP，点击解压读取图片
+document.getElementById("unzipBtn").onclick = async function(){
+    const zipFile = document.getElementById("zipUpload").files[0];
+    if(!zipFile) return log("❌ 请先选择zip压缩包");
+    log("正在解压压缩包，读取图片...");
+    zipTip.innerText = "解压中...";
+    try{
+        const zip = new JSZip();
+        const zipData = await zip.loadAsync(zipFile);
+        const imgList = [];
+        // 遍历压缩包内所有文件
+        for(let [path,fileObj] of Object.entries(zipData.files)){
+            if(fileObj.dir) continue;
+            const ext = path.split(".").pop().toLowerCase();
+            if(["jpg","jpeg","png","gif","webp"].includes(ext)){
+                const blob = await fileObj.async("blob");
+                const f = new File([blob], path.split("/").pop(), {type: blob.type});
+                imgList.push(f);
+            }
+        }
+        allImageFiles = allImageFiles.concat(imgList);
+        zipTip.innerText = `解压完成，提取${imgList.length}张图片，总计待识别${allImageFiles.length}张`;
+        log(`✅ ZIP解压成功，提取${imgList.length}张单据图片`);
+    }catch(err){
+        log("❌ 解压失败："+err.message);
+        zipTip.innerText = "解压失败，请确认是标准zip包";
+    }
+}
+
+// 获取百度Token
+document.getElementById("getTokenBtn").onclick = async ()=>{
+    const url = `https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=${API_KEY}&client_secret=${SECRET_KEY}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if(data.access_token){
+        tokenInput.value = data.access_token;
+        log("✅ 令牌获取成功，可以识别单据");
+    }else{
+        log("❌ 获取令牌失败："+JSON.stringify(data));
+    }
+}
+
+// 百度OCR接口
+async function baiduOCR(base64, token){
+    const apiUrl = "https://aip.baidubce.com/rest/2.0/ocr/v1/general_basic";
+    const params = new URLSearchParams();
+    params.append("access_token", token);
+    params.append("image", base64);
+    params.append("language_type", "CHN_ENG");
+    const res = await fetch(apiUrl,{
+        method:"POST",
+        headers:{"Content-Type":"application/x-www-form-urlencoded"},
+        body:params
+    })
+    return await res.json();
+}
+
+// 解析单据文字：日期/门店/数量
+function parseOrderText(textAll){
+    let dateStr = "";
+    let shopName = "";
+    let num = 0;
+    const dateReg = textAll.match(/2026-0?6-\d{1,2}/);
+    if(dateReg) dateStr = dateReg[0];
+    const shopReg = textAll.match(/[\u4e00-\u9fa5]+(COCOPARK|天地|上城|君尚店|食家|万象汇|雅宝|湾|汇|万科|雪花店|红山|书城|云谷|松山湖|港湾|科兴|东岭)/);
+    if(shopReg) shopName = shopReg[0].trim();
+    const numReg = textAll.match(/白玉丝瓜.*?(\d+)/);
+    if(numReg) num = parseInt(numReg[1]);
+    return {date:dateStr, shop:shopName, count:num}
+}
+
+// 批量识别所有图片
+document.getElementById("startBtn").onclick = async function(){
+    const token = tokenInput.value.trim();
+    if(!token) return log("❌ 先点一键获取识别令牌");
+    if(!templateWorkbook) return log("❌ 先选择表格模板");
+    if(allImageFiles.length === 0) return log("❌ 请上传图片或zip压缩包");
+    log(`\n========= 开始批量识别，共${allImageFiles.length}张单据 =========`);
+    const sheet = templateWorkbook.Sheets["6月"];
+    for(let i=0;i<allImageFiles.length;i++){
+        const f = allImageFiles[i];
+        log(`\n【${i+1}/${allImageFiles.length}】文件名：${f.name}`);
+        // 文件转base64
+        const base64 = await new Promise(res=>{
+            const fr = new FileReader();
+            fr.readAsDataURL(f);
+            fr.onload = e=>res(e.target.result.split(",")[1])
+        })
+        const ocrRes = await baiduOCR(base64, token);
+        if(ocrRes.error_code){
+            log("识别报错："+ocrRes.error_msg);
+            continue;
+        }
+        let fullText = "";
+        ocrRes.words_result.forEach(w=>fullText+=w.words);
+        log("识别原文："+fullText);
+        const data = parseOrderText(fullText);
+        log(`提取｜门店:${data.shop} 日期:${data.date} 数量:${data.count}`);
+        if(!data.shop || !data.date || !data.count){
+            log("⚠️ 单据信息不全，跳过");
+            continue;
+        }
+        const targetRow = shopRowMap[data.shop];
+        const targetCol = dateColMap[data.date];
+        if(targetRow === undefined){
+            log("❌ 表格无该门店："+data.shop);
+            continue;
+        }
+        if(targetCol === undefined){
+            log("❌ 表格无该日期："+data.date);
+            continue;
+        }
+        const cellKey = XLSX.utils.encode_cell({r:targetRow,c:targetCol});
+        sheet[cellKey] = {v:data.count,t:"n"};
+        log(`✅ 成功填入单元格`);
+    }
+    log("\n🎉 全部单据识别完成，可导出Excel");
+    downloadBtn.disabled = false;
+}
+
+// 导出Excel
+document.getElementById("downloadBtn").onclick = function(){
+    const buf = XLSX.write(templateWorkbook,{type:"array",bookType:"xlsx"});
+    const blob = new Blob([buf],{type:"application/octet-stream"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "湘大厨白玉丝瓜单据_已填充.xlsx";
+    a.click();
+    log("📥 Excel下载完成，格式和模板完全一致");
+}
+</script>
+</body>
+</html>
